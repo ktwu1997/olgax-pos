@@ -30,6 +30,16 @@ const cartSnapshotItemSchema = z.object({
   stock: z.number().catch(0),
 });
 
+const cartSnapshotCustomerSchema = z.object({
+  id: z.string().min(1),
+  name: z.string(),
+  phone: z.string().nullable().catch(null),
+  email: z.string().nullable().catch(null),
+});
+
+/** Customer attached to a held order */
+export type CartSnapshotCustomer = z.infer<typeof cartSnapshotCustomerSchema>;
+
 /**
  * Cart fields saved with a held order. Snapshots saved before every field was
  * stored (or with invalid values) fall back to the empty-cart defaults, so a
@@ -44,6 +54,8 @@ const cartSnapshotSchema = z.object({
   tipAmount: z.number().nonnegative().catch(0),
   tipPercent: z.number().nonnegative().nullable().catch(null),
   taxRate: z.number().min(0).max(1).nullable().catch(null),
+  loyaltyPointsUsed: z.number().nonnegative().catch(0),
+  customer: cartSnapshotCustomerSchema.nullable().catch(null),
   note: z.string().catch(""),
 });
 
@@ -56,6 +68,8 @@ export interface CartSnapshot {
   tipAmount: number;
   tipPercent: number | null;
   taxRate: number | null;
+  loyaltyPointsUsed: number;
+  customer: CartSnapshotCustomer | null;
   note: string;
 }
 
@@ -66,7 +80,9 @@ export function parseCartSnapshot(raw: unknown): CartSnapshot {
     const parsed = cartSnapshotItemSchema.safeParse(item);
     return parsed.success ? [parsed.data] : [];
   });
-  return { ...snapshot, items };
+  // Points can only be redeemed for an attached customer
+  const loyaltyPointsUsed = snapshot.customer ? snapshot.loyaltyPointsUsed : 0;
+  return { ...snapshot, items, loyaltyPointsUsed };
 }
 
 export interface CartState {
@@ -107,12 +123,12 @@ export interface CartState {
   clearPaymentLines: () => void;
   setNote: (note: string) => void;
   clearCart: () => void;
-  /** Replace the cart with a held-order snapshot (see parseCartSnapshot) */
+  /** Replace the cart with a held-order snapshot (see parseCartSnapshot). The customer is not part of the cart. */
   restoreCart: (snapshot: unknown) => void;
 
   // Derived
-  /** Cart fields to save when the order is held */
-  snapshotCart: () => CartSnapshot;
+  /** Cart fields and attached customer to save when the order is held */
+  snapshotCart: (customer: CartSnapshotCustomer | null) => CartSnapshot;
   subtotal: () => number;
   discountValue: () => number;
   taxAmount: (taxRate: number) => number;
@@ -219,15 +235,12 @@ export const useCartStore = create<CartState>()(
           note: "",
         }),
 
-      restoreCart: (snapshot) =>
-        set({
-          ...parseCartSnapshot(snapshot),
-          paymentLines: [],
-          // Held orders do not keep the customer, so no loyalty redemption is restored
-          loyaltyPointsUsed: 0,
-        }),
+      restoreCart: (snapshot) => {
+        const { customer: _customer, ...cart } = parseCartSnapshot(snapshot);
+        set({ ...cart, paymentLines: [] });
+      },
 
-      snapshotCart: () => {
+      snapshotCart: (customer) => {
         const {
           items,
           discountAmount,
@@ -237,6 +250,7 @@ export const useCartStore = create<CartState>()(
           tipAmount,
           tipPercent,
           taxRate,
+          loyaltyPointsUsed,
           note,
         } = get();
         return {
@@ -248,6 +262,8 @@ export const useCartStore = create<CartState>()(
           tipAmount,
           tipPercent,
           taxRate,
+          loyaltyPointsUsed,
+          customer,
           note,
         };
       },

@@ -365,7 +365,8 @@ export function POSScreen() {
           }}
           onSaleComplete={handleSaleComplete}
           onHoldOrders={() => setShowHeldOrders(true)}
-          customerId={customer?.id}
+          customer={customer}
+          onHeld={() => setCustomer(null)}
         />
       </div>
 
@@ -373,6 +374,7 @@ export function POSScreen() {
       <HeldOrdersModal
         open={showHeldOrders}
         onClose={() => setShowHeldOrders(false)}
+        onRecallCustomer={setCustomer}
       />
 
       {/* Void item modal */}

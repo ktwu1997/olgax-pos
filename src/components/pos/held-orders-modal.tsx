@@ -1,9 +1,10 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { useCartStore, parseCartSnapshot } from "@/store/cart";
+import { useCartStore, parseCartSnapshot, type CartSnapshotCustomer } from "@/store/cart";
 import { X, History, PackagePlus } from "lucide-react";
 import { useFormatCurrency } from "@/contexts/settings-context";
+import { AlertDialog } from "@/components/ui/alert-dialog";
 
 interface HeldOrder {
   id: string;
@@ -16,13 +17,16 @@ interface HeldOrder {
 interface HeldOrdersModalProps {
   open: boolean;
   onClose: () => void;
+  /** Called with the customer of a recalled order (null when it has none) */
+  onRecallCustomer: (customer: CartSnapshotCustomer | null) => void;
 }
 
-export function HeldOrdersModal({ open, onClose }: HeldOrdersModalProps) {
+export function HeldOrdersModal({ open, onClose, onRecallCustomer }: HeldOrdersModalProps) {
   const formatCurrency = useFormatCurrency();
   const [orders, setOrders] = useState<HeldOrder[]>([]);
   const [loading, setLoading] = useState(false);
-  const { restoreCart } = useCartStore();
+  const [confirmOrder, setConfirmOrder] = useState<HeldOrder | null>(null);
+  const { items: cartItems, restoreCart } = useCartStore();
 
   async function fetchOrders() {
     setLoading(true);
@@ -38,12 +42,15 @@ export function HeldOrdersModal({ open, onClose }: HeldOrdersModalProps) {
       fetchOrders();
     } else {
       setOrders([]);
+      setConfirmOrder(null);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   async function recallOrder(order: HeldOrder) {
+    setConfirmOrder(null);
     restoreCart(order.cartSnapshot);
+    onRecallCustomer(parseCartSnapshot(order.cartSnapshot).customer);
     // Delete from server
     await fetch("/api/held-orders", {
       method: "DELETE",
@@ -102,7 +109,7 @@ export function HeldOrdersModal({ open, onClose }: HeldOrdersModalProps) {
                 </div>
                 <div className="flex gap-2">
                   <button
-                    onClick={() => recallOrder(order)}
+                    onClick={() => (cartItems.length > 0 ? setConfirmOrder(order) : recallOrder(order))}
                     className="rounded bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 transition-colors"
                   >
                     Recall
@@ -119,6 +126,19 @@ export function HeldOrdersModal({ open, onClose }: HeldOrdersModalProps) {
           })}
         </div>
       </div>
+
+      <AlertDialog
+        open={confirmOrder !== null}
+        title="Replace current cart?"
+        description="Recalling this order removes the items in the current cart. Hold the current order first to keep it."
+        confirmLabel="Replace cart"
+        cancelLabel="Keep cart"
+        variant="destructive"
+        onConfirm={() => {
+          if (confirmOrder) recallOrder(confirmOrder);
+        }}
+        onCancel={() => setConfirmOrder(null)}
+      />
     </div>
   );
 }

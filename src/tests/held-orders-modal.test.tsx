@@ -46,7 +46,7 @@ describe("HeldOrdersModal recall (#25)", () => {
       amountTendered: 0,
     });
     const onClose = vi.fn();
-    render(<HeldOrdersModal open onClose={onClose} />);
+    render(<HeldOrdersModal open onClose={onClose} onRecallCustomer={vi.fn()} />);
 
     fireEvent.click(await screen.findByRole("button", { name: "Recall" }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
@@ -88,7 +88,7 @@ describe("HeldOrdersModal recall (#25)", () => {
       note: "table 4",
     });
     const onClose = vi.fn();
-    render(<HeldOrdersModal open onClose={onClose} />);
+    render(<HeldOrdersModal open onClose={onClose} onRecallCustomer={vi.fn()} />);
 
     fireEvent.click(await screen.findByRole("button", { name: "Recall" }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
@@ -101,5 +101,28 @@ describe("HeldOrdersModal recall (#25)", () => {
     expect(state.note).toBe("table 4");
     // 3.00 - 1.00 discount, tax exempt, + 0.50 tip
     expect(state.total(0.1)).toBeCloseTo(2.5);
+  });
+
+  it("asks before replacing a non-empty cart", async () => {
+    const fetchMock = mockHeldOrders({
+      items: [{ productId: "p-tea", name: "Green Tea", price: 1.5, quantity: 2, stock: 10 }],
+    });
+    useCartStore
+      .getState()
+      .addItem({ productId: "p-espresso", name: "Espresso", price: 3.5, stock: 10 });
+    const onClose = vi.fn();
+    render(<HeldOrdersModal open onClose={onClose} onRecallCustomer={vi.fn()} />);
+    const cartIds = () => useCartStore.getState().items.map((i) => i.productId);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Recall" }));
+    fireEvent.click(screen.getByRole("button", { name: "Keep cart" }));
+    expect(cartIds()).toEqual(["p-espresso"]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Recall" }));
+    fireEvent.click(screen.getByRole("button", { name: "Replace cart" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(cartIds()).toEqual(["p-tea"]);
   });
 });

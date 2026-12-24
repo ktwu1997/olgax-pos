@@ -83,7 +83,7 @@ describe("cart store snapshotCart / restoreCart (#25)", () => {
     cart.setNote("table 4");
 
     // Held orders go through JSON (API + Prisma Json column)
-    const snapshot = JSON.parse(JSON.stringify(useCartStore.getState().snapshotCart()));
+    const snapshot = JSON.parse(JSON.stringify(useCartStore.getState().snapshotCart(null)));
     useCartStore.getState().clearCart();
     useCartStore.getState().restoreCart(snapshot);
 

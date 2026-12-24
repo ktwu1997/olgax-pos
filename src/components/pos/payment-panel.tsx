@@ -6,6 +6,7 @@ import { useCartStore, PaymentMethod } from "@/store/cart";
 import { useFormatCurrency } from "@/contexts/settings-context";
 import { computeSaleTotals, roundCurrency, summarizeSplitPayment } from "@/lib/sale-pricing";
 import { useRouter } from "next/navigation";
+import type { CustomerSummary } from "./customer-capture";
 import { PauseCircle, ClipboardList, SplitSquareHorizontal, X, Percent, RotateCcw, Star } from "lucide-react";
 
 export interface CompletedSalePayload {
@@ -37,7 +38,9 @@ interface PaymentPanelProps {
   /** Open the heldâ€‘orders modal */
   onHoldOrders?: () => void;
   /** Optional customer to attach to the sale */
-  customerId?: string | null;
+  customer?: CustomerSummary | null;
+  /** Called after the current order was held and the cart cleared */
+  onHeld?: () => void;
 }
 
 const TIP_PRESETS = [
@@ -48,7 +51,8 @@ const TIP_PRESETS = [
 
 const PAYMENT_METHODS: PaymentMethod[] = ["CASH", "CARD", "OTHER"];
 
-export function PaymentPanel({ taxRate, onClear, onSaleComplete, onHoldOrders, customerId }: PaymentPanelProps) {
+export function PaymentPanel({ taxRate, onClear, onSaleComplete, onHoldOrders, customer, onHeld }: PaymentPanelProps) {
+  const customerId = customer?.id;
   const t = useTranslations("pos");
   const router = useRouter();
   const formatCurrency = useFormatCurrency();
@@ -98,7 +102,12 @@ export function PaymentPanel({ taxRate, onClear, onSaleComplete, onHoldOrders, c
     fetch(`/api/loyalty?customerId=${customerId}`)
       .then((r) => r.json())
       .then((d) => {
-        if (d.enabled) setLoyaltyInfo(d);
+        if (d.enabled) {
+          setLoyaltyInfo(d);
+          // A recalled order may redeem points that have been spent since
+          const { loyaltyPointsUsed: used } = useCartStore.getState();
+          if (used > d.points) setLoyaltyPointsUsed(d.points);
+        }
         else { setLoyaltyInfo(null); setLoyaltyPointsUsed(0); }
       })
       .catch(() => { setLoyaltyInfo(null); });
@@ -137,6 +146,18 @@ export function PaymentPanel({ taxRate, onClear, onSaleComplete, onHoldOrders, c
   useEffect(() => {
     if (tipPercent !== null) setTipAmount((sub * tipPercent) / 100);
   }, [sub, tipPercent, setTipAmount]);
+
+  // The amount in the cart wins over the typed text, so a recalled custom tip is
+  // shown and text left over from the previous order is not.
+  const typedTip = parseFloat(customTip);
+  const customTipValue =
+    tipPercent === null && tipAmount > 0
+      ? typedTip === tipAmount
+        ? customTip
+        : String(tipAmount)
+      : typedTip > 0
+        ? ""
+        : customTip;
 
   function handleTipPreset(pct: number) {
     if (tipPercent === pct) {
@@ -238,12 +259,13 @@ export function PaymentPanel({ taxRate, onClear, onSaleComplete, onHoldOrders, c
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          cartSnapshot: useCartStore.getState().snapshotCart(),
+          cartSnapshot: useCartStore.getState().snapshotCart(customer ?? null),
           label: `Hold ${new Date().toLocaleTimeString()}`,
         }),
       });
       if (res.ok) {
         clearCart();
+        onHeld?.();
       }
     } finally {
       setHoldLoading(false);
@@ -291,7 +313,7 @@ export function PaymentPanel({ taxRate, onClear, onSaleComplete, onHoldOrders, c
                 key={p.label}
                 onClick={() => handleTipPreset(p.value)}
                 className={
-                  tipPercent === p.value && customTip === ""
+                  tipPercent === p.value
                     ? "flex-1 rounded-md border-2 border-primary bg-primary/10 py-1.5 text-xs font-semibold text-primary"
                     : "flex-1 rounded-md border py-1.5 text-xs font-medium text-muted-foreground hover:bg-accent transition-colors"
                 }
@@ -303,7 +325,7 @@ export function PaymentPanel({ taxRate, onClear, onSaleComplete, onHoldOrders, c
               type="number"
               min={0}
               step={0.01}
-              value={customTip}
+              value={customTipValue}
               onChange={(e) => handleCustomTip(e.target.value)}
               placeholder="Custom"
               className="w-20 rounded-md border px-2 py-1.5 text-xs text-center bg-background focus:outline-none focus:ring-2 focus:ring-ring"

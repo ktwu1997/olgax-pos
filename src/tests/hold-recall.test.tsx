@@ -1,0 +1,127 @@
+import { useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { CustomerSummary } from "@/components/pos/customer-capture";
+import { HeldOrdersModal } from "@/components/pos/held-orders-modal";
+import { PaymentPanel } from "@/components/pos/payment-panel";
+import { useCartStore } from "@/store/cart";
+
+vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+vi.mock("@/contexts/settings-context", () => ({
+  useFormatCurrency: () => (amount: number | string) => Number(amount).toFixed(2),
+}));
+
+const jane = { id: "c1", name: "Jane", phone: null, email: "jane@example.com" };
+
+let held: Array<{ id: string; label: string; createdAt: string; cartSnapshot: unknown }>;
+let points: number;
+
+/** The payment panel and held orders modal sharing the customer, as in POSScreen. */
+function Pos() {
+  const [customer, setCustomer] = useState<CustomerSummary | null>(jane);
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <p>customer: {customer?.name ?? "none"}</p>
+      <PaymentPanel
+        taxRate={0}
+        onClear={vi.fn()}
+        onHoldOrders={() => setOpen(true)}
+        customer={customer}
+        onHeld={() => setCustomer(null)}
+      />
+      <HeldOrdersModal open={open} onClose={() => setOpen(false)} onRecallCustomer={setCustomer} />
+    </>
+  );
+}
+
+const customTip = () => screen.getByPlaceholderText("Custom") as HTMLInputElement;
+
+async function holdAndRecall() {
+  fireEvent.click(screen.getByText("hold"));
+  await screen.findByText("customer: none");
+  expect(useCartStore.getState()).toMatchObject({ items: [], loyaltyPointsUsed: 0, tipAmount: 0 });
+
+  fireEvent.click(screen.getByText("Recall"));
+  await screen.findByText("Held Orders");
+  await screen.findByText(/item\(s\)/);
+  fireEvent.click(screen.getAllByText("Recall")[1]);
+  await screen.findByText("customer: Jane");
+  await waitFor(() => expect(screen.queryByText("Held Orders")).not.toBeInTheDocument());
+}
+
+beforeEach(() => {
+  held = [];
+  points = 100;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.startsWith("/api/loyalty")) {
+        return Response.json({
+          enabled: true,
+          points,
+          earnRate: 1,
+          redeemValue: 100,
+          maxRedeemDiscount: points / 100,
+        });
+      }
+      if (init?.method === "POST") {
+        const body = JSON.parse(init.body as string);
+        held = [{ id: "h1", createdAt: "2026-01-01T10:00:00.000Z", ...body }];
+      }
+      return Response.json(init?.method === "DELETE" ? { ok: true } : held);
+    })
+  );
+  act(() => {
+    useCartStore.getState().clearCart();
+    useCartStore
+      .getState()
+      .addItem({ productId: "p-tea", name: "Green Tea", price: 10, stock: 10 });
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  act(() => useCartStore.getState().clearCart());
+});
+
+describe("hold and recall an order (#25)", () => {
+  it("brings back the customer, redeemed points and custom tip", async () => {
+    render(<Pos />);
+    fireEvent.change(customTip(), { target: { value: "2.75" } });
+    act(() => useCartStore.getState().setLoyaltyPointsUsed(80));
+
+    await holdAndRecall();
+
+    expect(useCartStore.getState()).toMatchObject({
+      tipAmount: 2.75,
+      tipPercent: null,
+      loyaltyPointsUsed: 80,
+    });
+    expect(customTip().value).toBe("2.75");
+  });
+
+  it("does not show a custom tip typed for the previous order", async () => {
+    render(<Pos />);
+    fireEvent.change(customTip(), { target: { value: "2.75" } });
+    act(() => {
+      useCartStore.getState().clearCart();
+      useCartStore
+        .getState()
+        .addItem({ productId: "p-tea", name: "Green Tea", price: 10, stock: 10 });
+    });
+    expect(customTip().value).toBe("");
+  });
+
+  it("lowers the redeemed points when the balance dropped while the order was held", async () => {
+    render(<Pos />);
+    act(() => useCartStore.getState().setLoyaltyPointsUsed(80));
+    points = 30;
+
+    await holdAndRecall();
+
+    await waitFor(() => expect(useCartStore.getState().loyaltyPointsUsed).toBe(30));
+  });
+});
