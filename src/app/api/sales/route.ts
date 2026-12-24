@@ -42,18 +42,10 @@ export async function POST(req: NextRequest) {
   } = parsed.data;
 
   // Derive primary paymentMethod from largest split-tender line (if split mode)
-  const effectiveMethod: "CASH" | "CARD" | "OTHER" =
+  const effectiveMethod =
     paymentLines && paymentLines.length > 0
-      ? (paymentLines.reduce((a, b) => (a.amount >= b.amount ? a : b)).method as
-          | "CASH"
-          | "CARD"
-          | "OTHER")
+      ? paymentLines.reduce((a, b) => (a.amount >= b.amount ? a : b)).method
       : paymentMethod;
-
-  const paidTotal =
-    paymentLines && paymentLines.length > 0
-      ? paymentLines.reduce((s, p) => s + p.amount, 0)
-      : (amountTendered ?? 0);
 
   let txResult: {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -69,9 +61,10 @@ export async function POST(req: NextRequest) {
         id: string;
         name: string;
         price: { toString(): string };
+        cost: { toString(): string } | null;
       }> = await tx.product.findMany({
         where: { id: { in: productIds }, active: true },
-        select: { id: true, name: true, price: true },
+        select: { id: true, name: true, price: true, cost: true },
       });
       const productMap = new Map(dbProducts.map((p) => [p.id, p]));
 
@@ -81,8 +74,11 @@ export async function POST(req: NextRequest) {
         if (!product) {
           throw new SaleHttpError(`Product not found or inactive: ${item.productId}`, 400);
         }
-        const unitPrice = parseFloat(product.price.toString());
-        if (item.price !== undefined && Math.abs(item.price - unitPrice) > 0.005) {
+        const unitPrice = Number(product.price.toString());
+        if (!Number.isFinite(unitPrice) || unitPrice < 0) {
+          throw new SaleHttpError(`Invalid catalog price for product: ${product.id}`, 400);
+        }
+        if (item.price !== undefined && item.price !== unitPrice) {
           changedItems.push({
             productId: product.id,
             name: product.name,
@@ -177,16 +173,16 @@ export async function POST(req: NextRequest) {
             )
           : 0;
 
-      validatePaymentCoverage({
+      const splitPayment = validatePaymentCoverage({
         paymentMethod: effectiveMethod,
         amountTendered,
         paymentLines,
         total,
       });
 
-      const changeDue =
-        effectiveMethod === "CASH" || paymentLines?.some((p) => p.method === "CASH")
-          ? roundCurrency(Math.max(0, paidTotal - total))
+      const cashChangeDue =
+        !splitPayment && effectiveMethod === "CASH"
+          ? roundCurrency(Math.max(0, (amountTendered ?? 0) - total))
           : undefined;
 
       const created = await tx.sale.create({
@@ -200,19 +196,23 @@ export async function POST(req: NextRequest) {
           tipAmount: tipAmount ?? 0,
           total,
           paymentMethod: effectiveMethod,
-          paymentLines: paymentLines && paymentLines.length > 0 ? paymentLines : undefined,
-          amountTendered: amountTendered ?? (paidTotal > 0 ? paidTotal : undefined),
-          changeDue,
+          paymentLines: splitPayment ? paymentLines : undefined,
+          amountTendered: splitPayment?.paidTotal ?? amountTendered,
+          changeDue: splitPayment?.changeDue ?? cashChangeDue,
           notes: note,
           items: {
-            create: pricedItems.map((i) => ({
-              productId: i.productId,
-              name: i.name,
-              price: i.price,
-              quantity: i.quantity,
-              total: i.total,
-              notes: i.notes ?? undefined,
-            })),
+            create: pricedItems.map((i) => {
+              const cost = productMap.get(i.productId)?.cost;
+              return {
+                productId: i.productId,
+                name: i.name,
+                price: i.price,
+                unitCost: cost == null ? null : parseFloat(cost.toString()),
+                quantity: i.quantity,
+                total: i.total,
+                notes: i.notes ?? undefined,
+              };
+            }),
           },
         },
         include: { items: true },
