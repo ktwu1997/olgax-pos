@@ -53,8 +53,24 @@ export function getContrastRatio(a: string, b: string): number | null {
   return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
 }
 
+/**
+ * Contrast of `foreground` drawn at `opacity` over `background`, or `null` if
+ * either color is unparseable.
+ */
+export function getBlendedContrastRatio(
+  foreground: string,
+  background: string,
+  opacity: number
+): number | null {
+  const fg = parseColor(foreground);
+  const bg = parseColor(background);
+  if (!fg || !bg) return null;
+  const blended = fg.map((c, i) => Math.round(opacity * c + (1 - opacity) * bg[i]));
+  return getContrastRatio(`rgb(${blended.join(", ")})`, background);
+}
+
 /** WCAG AA minimum contrast for normal-size text. */
-const MIN_TEXT_CONTRAST = 4.5;
+export const MIN_TEXT_CONTRAST = 4.5;
 
 export const BLACK = "#000000";
 export const WHITE = "#ffffff";
