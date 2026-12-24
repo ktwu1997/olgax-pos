@@ -173,7 +173,9 @@ describe("POST /api/sales server-side enforcement", () => {
     vi.clearAllMocks();
     mockTx = {
       product: {
-        findMany: vi.fn().mockResolvedValue([{ id: "prod-1", name: "Coffee", price: "12.50" }]),
+        findMany: vi
+          .fn()
+          .mockResolvedValue([{ id: "prod-1", name: "Coffee", price: "12.50", cost: "4.25" }]),
         update: vi.fn().mockResolvedValue({}),
       },
       businessSettings: {
@@ -250,6 +252,77 @@ describe("POST /api/sales server-side enforcement", () => {
     expect(json.sale.total).toBe(27.5);
     expect(json.sale.items[0].name).toBe("Coffee");
     expect(json.sale.items[0].price).toBe(12.5);
+    expect(json.sale.items[0].unitCost).toBe(4.25);
+  });
+
+  it.each([
+    { price: -1, status: 400 },
+    { price: 0, status: 409 },
+    { price: 5, status: 409 },
+    { price: 19.999, status: 409 },
+    { price: 20.001, status: 409 },
+  ])("rejects a submitted price of $price for a 20.00 product", async ({ price, status }) => {
+    mockGetSession.mockResolvedValue({ user: { id: "cashier-1", role: "CASHIER" } });
+    mockTx.product.findMany.mockResolvedValue([{ id: "prod-1", name: "Coffee", price: "20.00" }]);
+
+    const response = await createSale(
+      new NextRequest("http://localhost/api/sales", {
+        method: "POST",
+        body: JSON.stringify({
+          items: [{ productId: "prod-1", price, quantity: 10 }],
+          paymentMethod: "OTHER",
+        }),
+      })
+    );
+
+    expect(response.status).toBe(status);
+    if (status === 409) {
+      expect(await response.json()).toMatchObject({
+        code: "PRICE_CHANGED",
+        updatedItems: [{ productId: "prod-1", price: 20, submittedPrice: price }],
+      });
+    }
+    expect(mockTx.sale.create).not.toHaveBeenCalled();
+    expect(mockTx.product.update).not.toHaveBeenCalled();
+    expect(mockFire).not.toHaveBeenCalled();
+  });
+
+  it.each(["-1.00", "NaN"])(
+    "blocks invalid catalog price %s even without a submitted price",
+    async (price) => {
+      mockGetSession.mockResolvedValue({ user: { id: "cashier-1", role: "CASHIER" } });
+      mockTx.product.findMany.mockResolvedValue([{ id: "prod-1", name: "Coffee", price }]);
+      const response = await createSale(
+        new NextRequest("http://localhost/api/sales", {
+          method: "POST",
+          body: JSON.stringify({
+            items: [{ productId: "prod-1", quantity: 1 }],
+            paymentMethod: "OTHER",
+          }),
+        })
+      );
+
+      expect(response.status).toBe(400);
+      expect(mockTx.sale.create).not.toHaveBeenCalled();
+      expect(mockTx.product.update).not.toHaveBeenCalled();
+    }
+  );
+
+  it("allows a zero price when the catalog product is free", async () => {
+    mockGetSession.mockResolvedValue({ user: { id: "cashier-1", role: "CASHIER" } });
+    mockTx.product.findMany.mockResolvedValue([{ id: "prod-1", name: "Coffee", price: "0.00" }]);
+    const response = await createSale(
+      new NextRequest("http://localhost/api/sales", {
+        method: "POST",
+        body: JSON.stringify({
+          items: [{ productId: "prod-1", price: 0, quantity: 1 }],
+          paymentMethod: "OTHER",
+        }),
+      })
+    );
+
+    expect(response.status).toBe(201);
+    expect((await response.json()).sale.total).toBe(0);
   });
 
   it("rejects underpaid CASH and split-tender sales with 400", async () => {
@@ -283,6 +356,82 @@ describe("POST /api/sales server-side enforcement", () => {
     expect(splitRes.status).toBe(400);
     expect(mockTx.sale.create).not.toHaveBeenCalled();
   });
+
+  it.each([
+    {
+      label: "card and other",
+      paymentLines: [
+        { method: "CARD", amount: 10 },
+        { method: "OTHER", amount: 10 },
+      ],
+    },
+    {
+      label: "cash, card, and other",
+      paymentLines: [
+        { method: "CASH", amount: 10 },
+        { method: "CARD", amount: 10 },
+        { method: "OTHER", amount: 10 },
+      ],
+    },
+  ])("rejects non-cash overpayment when splitting across $label", async ({ paymentLines }) => {
+    mockGetSession.mockResolvedValue({ user: { id: "cashier-1", role: "CASHIER" } });
+    mockTx.product.findMany.mockResolvedValueOnce([{ id: "prod-1", name: "Coffee", price: "10" }]);
+    mockTx.businessSettings.findUnique.mockResolvedValueOnce(null);
+
+    const res = await createSale(
+      new NextRequest("http://localhost/api/sales", {
+        method: "POST",
+        body: JSON.stringify({
+          items: [{ productId: "prod-1", quantity: 1 }],
+          paymentLines,
+        }),
+      })
+    );
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "Non-cash payments cannot exceed the sale total" });
+    expect(mockTx.sale.create).not.toHaveBeenCalled();
+    expect(mockTx.product.update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { cash: 0, roundedCash: 0, card: 10.1, other: 3.65, paid: 13.75, change: 0 },
+    { cash: 5, roundedCash: 5, card: 10.1, other: 3.65, paid: 18.75, change: 5 },
+    { cash: 5.004, roundedCash: 5, card: 10.1, other: 0, paid: 15.1, change: 1.35 },
+  ])(
+    "records correct tender and change for a valid split ($paid tendered)",
+    async ({ cash, roundedCash, card, other, paid, change }) => {
+      mockGetSession.mockResolvedValue({ user: { id: "cashier-1", role: "CASHIER" } });
+
+      const res = await createSale(
+        new NextRequest("http://localhost/api/sales", {
+          method: "POST",
+          body: JSON.stringify({
+            items: [{ productId: "prod-1", quantity: 1 }],
+            amountTendered: 100,
+            paymentLines: [
+              { method: "CASH", amount: cash },
+              { method: "CARD", amount: card },
+              { method: "OTHER", amount: other },
+            ],
+          }),
+        })
+      );
+
+      expect(res.status).toBe(201);
+      const { sale } = await res.json();
+      expect(sale).toMatchObject({
+        total: 13.75,
+        amountTendered: paid,
+        changeDue: change,
+        paymentLines: [
+          { method: "CASH", amount: roundedCash },
+          { method: "CARD", amount: card },
+          { method: "OTHER", amount: other },
+        ],
+      });
+    }
+  );
 
   it("blocks cashier from overriding store tax rate with 403", async () => {
     mockGetSession.mockResolvedValue({

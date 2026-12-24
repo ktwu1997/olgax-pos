@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import { useTranslations } from "next-intl";
 import { useCartStore, PaymentMethod } from "@/store/cart";
 import { useFormatCurrency } from "@/contexts/settings-context";
+import { computeSaleTotals, roundCurrency, summarizeSplitPayment } from "@/lib/sale-pricing";
 import { useRouter } from "next/navigation";
 import { AMOUNT_TOO_LARGE_CODE, MAX_MONEY_AMOUNT, MAX_MONEY_AMOUNT_LABEL } from "@/lib/sale-pricing";
 import { PauseCircle, ClipboardList, SplitSquareHorizontal, X, Percent, RotateCcw, Star } from "lucide-react";
@@ -68,12 +69,8 @@ export function PaymentPanel({ taxRate, onClear, onSaleComplete, onHoldOrders, c
     tipPercent,
     setTipPercent,
     isSplitMode,
-    paymentLinesTotal,
-    total,
-    changeDue,
-    subtotal,
-    discountValue,
-    taxAmount,
+    discountAmount,
+    discountType,
     taxRate: taxRateOverride,
     setTaxRate,
     loyaltyPointsUsed,
@@ -86,7 +83,7 @@ export function PaymentPanel({ taxRate, onClear, onSaleComplete, onHoldOrders, c
   const [error, setError] = useState<string | null>(null);
   const [customTip, setCustomTip] = useState("");
   const [showTaxEdit, setShowTaxEdit] = useState(false);
-  const [splitInput, setSplitInput] = useState<Record<PaymentMethod, string>>({ CASH: "", CARD: "", OTHER: "" });
+  const [splitInput, setSplitInput] = useState<Partial<Record<PaymentMethod, string>>>({});
 
   // Loyalty state
   const [loyaltyInfo, setLoyaltyInfo] = useState<{
@@ -108,21 +105,33 @@ export function PaymentPanel({ taxRate, onClear, onSaleComplete, onHoldOrders, c
       .catch(() => { setLoyaltyInfo(null); });
   }, [customerId, setLoyaltyPointsUsed]);
 
-  // Loyalty discount in dollars
-  const loyaltyDiscount = loyaltyInfo && loyaltyPointsUsed > 0
+  const loyaltyDiscount = loyaltyInfo && loyaltyInfo.redeemValue > 0 && loyaltyPointsUsed > 0
     ? Math.min(loyaltyPointsUsed / loyaltyInfo.redeemValue, loyaltyInfo.maxRedeemDiscount)
     : 0;
 
-  const tot = total(taxRate);
-  const change = changeDue(taxRate);
+  const effectiveTaxRate = taxRateOverride ?? taxRate;
+  const {
+    total: tot,
+    subtotal,
+    discountValue,
+    totalDiscount,
+    taxAmount,
+  } = computeSaleTotals({
+    items: items.map((item) => ({ ...item, total: roundCurrency(item.price * item.quantity) })),
+    taxRate: effectiveTaxRate,
+    discountAmount,
+    discountType,
+    tipAmount,
+    loyaltyDiscount,
+  });
+  const change = Math.max(0, roundCurrency(amountTendered - tot));
   const isEmpty = items.length === 0;
   const splitMode = isSplitMode();
-  const splitPaid = paymentLinesTotal();
-  const splitRemaining = Math.max(0, tot - splitPaid);
-  const effectiveTaxRate = taxRateOverride !== null ? taxRateOverride : taxRate;
+  const split = summarizeSplitPayment(paymentLines, tot);
+  const splitBlocked = splitMode && (split.remaining > 0 || split.nonCashOverpayment > 0);
 
   // Tip as percent of subtotal pre-tip
-  const sub = subtotal() - discountValue();
+  const sub = subtotal - discountValue;
 
   // Keep a preset tip in step with the cart: recompute the amount from the
   // selected percentage whenever the subtotal changes.
@@ -152,16 +161,16 @@ export function PaymentPanel({ taxRate, onClear, onSaleComplete, onHoldOrders, c
   function handleSplitInput(method: PaymentMethod, val: string) {
     setSplitInput((prev) => ({ ...prev, [method]: val }));
     const n = parseFloat(val);
-    if (!isNaN(n) && n > 0) setPaymentLine({ method, amount: n });
+    if (Number.isFinite(n) && n > 0) setPaymentLine({ method, amount: n });
     else removePaymentLine(method);
   }
 
   async function handleCompleteSale() {
-    if (isEmpty) return;
+    if (isEmpty || splitBlocked) return;
     setError(null);
     setLoading(true);
 
-    const { items: cartItems, discountAmount, discountType, note } = useCartStore.getState();
+    const { items: cartItems, note } = useCartStore.getState();
 
     try {
       const amounts = [
@@ -434,12 +443,10 @@ export function PaymentPanel({ taxRate, onClear, onSaleComplete, onHoldOrders, c
             onClick={() => {
               if (splitMode) {
                 clearPaymentLines();
-                setSplitInput({ CASH: "", CARD: "", OTHER: "" });
               } else {
-                // seed the primary method with the remaining total
                 setPaymentLine({ method: paymentMethod, amount: tot });
-                setSplitInput((prev) => ({ ...prev, [paymentMethod]: String(tot.toFixed(2)) }));
               }
+              setSplitInput(splitMode ? {} : { [paymentMethod]: tot.toFixed(2) });
             }}
             className="flex items-center gap-1 text-xs text-muted-foreground hover:text-primary transition-colors"
           >
@@ -464,7 +471,8 @@ export function PaymentPanel({ taxRate, onClear, onSaleComplete, onHoldOrders, c
                     type="number"
                     min={0}
                     step={0.01}
-                    value={splitInput[method]}
+                    aria-label={method}
+                    value={splitInput[method] ?? line?.amount ?? ""}
                     onChange={(e) => handleSplitInput(method, e.target.value)}
                     placeholder="0.00"
                     className="flex-1 rounded-md border px-2 py-1.5 text-xs bg-background focus:outline-none focus:ring-2 focus:ring-ring"
@@ -480,16 +488,22 @@ export function PaymentPanel({ taxRate, onClear, onSaleComplete, onHoldOrders, c
                 </div>
               );
             })}
-            <div className="flex justify-between text-xs pt-1">
+            <div className="flex flex-wrap justify-between gap-1 text-xs pt-1">
+              <span className="text-muted-foreground">Tendered: {formatCurrency(split.paidTotal)}</span>
               <span className="text-muted-foreground">
-                Remaining: <span className={splitRemaining > 0 ? "text-destructive font-semibold" : "text-green-600 font-semibold"}>
-                  {formatCurrency(splitRemaining)}
+                Remaining: <span className={split.remaining > 0 ? "text-destructive font-semibold" : "text-green-600 font-semibold"}>
+                  {formatCurrency(split.remaining)}
                 </span>
               </span>
-              {change > 0 && (
-                <span className="text-green-600 font-medium">Change: {formatCurrency(change)}</span>
+              {split.changeDue > 0 && (
+                <span className="text-green-600 font-medium">Change: {formatCurrency(split.changeDue)}</span>
               )}
             </div>
+            {split.nonCashOverpayment > 0 && (
+              <p role="alert" className="text-xs text-destructive">
+                Reduce non-cash payments by {formatCurrency(split.nonCashOverpayment)} to continue.
+              </p>
+            )}
           </div>
         ) : (
           /* ---- Single method ---- */
@@ -538,12 +552,12 @@ export function PaymentPanel({ taxRate, onClear, onSaleComplete, onHoldOrders, c
         <div className="rounded-md bg-muted/40 px-3 py-2 space-y-1 text-xs">
           <div className="flex justify-between text-muted-foreground">
             <span>Subtotal</span>
-            <span>{formatCurrency(subtotal())}</span>
+            <span>{formatCurrency(subtotal)}</span>
           </div>
-          {discountValue() > 0 && (
+          {totalDiscount > 0 && (
             <div className="flex justify-between text-muted-foreground">
               <span>Discount</span>
-              <span>âˆ’{formatCurrency(discountValue())}</span>
+              <span>-{formatCurrency(totalDiscount)}</span>
             </div>
           )}
           {sub > 0 && (
@@ -565,7 +579,7 @@ export function PaymentPanel({ taxRate, onClear, onSaleComplete, onHoldOrders, c
                   </span>
                 )}
               </button>
-              <span>{formatCurrency(taxAmount(taxRate))}</span>
+              <span>{formatCurrency(taxAmount)}</span>
 
               {showTaxEdit && (
                 <>
@@ -660,7 +674,7 @@ export function PaymentPanel({ taxRate, onClear, onSaleComplete, onHoldOrders, c
       <button
         data-charge-btn
         onClick={handleCompleteSale}
-        disabled={isEmpty || loading || (splitMode && splitRemaining > 0.005)}
+        disabled={isEmpty || loading || splitBlocked}
         className="w-full rounded-md bg-primary py-3 text-sm font-semibold text-primary-foreground hover:bg-primary/90 transition-colors disabled:pointer-events-none disabled:opacity-50"
       >
         {loading ? "Processingâ€¦" : `${t("checkout")} ${formatCurrency(tot)}`}
