@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { ReceiptModal } from "@/components/receipt/receipt-modal";
 import { RefundReceiptModal } from "@/components/receipt/refund-receipt-modal";
+import { SettingsProvider } from "@/contexts/settings-context";
+
+vi.mock("next-intl", () => ({
+  useTranslations: (namespace: string) => (key: string) => `${namespace}.${key}`,
+}));
 
 const sampleSettings = {
   name: "Olga Coffee",
@@ -9,6 +14,7 @@ const sampleSettings = {
   currency: "USD",
   currencyDecimals: 2,
   taxName: "Tax",
+  taxRate: 0,
   receiptFooter: "Thank you!",
 };
 
@@ -93,37 +99,53 @@ describe("ReceiptModal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(onClose).toHaveBeenCalledTimes(2);
   });
+
+  it("prints split payment lines, combined tender, and cash change", () => {
+    render(
+      <ReceiptModal
+        open
+        onClose={vi.fn()}
+        data={{
+          ...sampleSaleData,
+          paymentLines: [
+            { method: "CASH", amount: 500 },
+            { method: "CARD", amount: 500 },
+          ],
+        }}
+        settings={sampleSettings}
+      />
+    );
+
+    expect(screen.getByText("CASH").parentElement).toHaveTextContent("500.00");
+    expect(screen.getByText("CARD").parentElement).toHaveTextContent("500.00");
+    expect(screen.getByText("Tendered").parentElement).toHaveTextContent("1000.00");
+    expect(screen.getByText("Change").parentElement).toHaveTextContent("230.00");
+    expect(screen.getByText("TOTAL").parentElement).toHaveTextContent("770.00");
+  });
 });
 
 describe("RefundReceiptModal", () => {
-  it("portals refund receipt directly to document.body with print isolation", async () => {
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => sampleSettings,
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
+  it("portals a customer-aware refund receipt with current settings", () => {
     const appWrapper = document.createElement("div");
     appWrapper.id = "app-shell-root";
     document.body.appendChild(appWrapper);
 
     try {
       render(
-        <RefundReceiptModal
-          open={true}
-          onClose={() => {}}
-          saleId="sale-456"
-          items={[{ name: "Croissant", quantity: 1, price: 400, total: 400 }]}
-          refundTotal={400}
-          taxAmount={0}
-          reason="Damaged item"
-        />,
+        <SettingsProvider initialSettings={sampleSettings}>
+          <RefundReceiptModal
+            open={true}
+            onClose={() => {}}
+            saleId="sale-456"
+            customerName="Jane Doe"
+            items={[{ name: "Croissant", quantity: 1, price: 400, total: 400 }]}
+            refundTotal={400}
+            taxAmount={0}
+            reason="Damaged item"
+          />
+        </SettingsProvider>,
         { container: appWrapper }
       );
-
-      await waitFor(() => {
-        expect(fetchMock).toHaveBeenCalledWith("/api/settings");
-      });
 
       const portalRoot = document.body.querySelector("[data-receipt-print-portal]");
       expect(portalRoot).not.toBeNull();
@@ -134,11 +156,12 @@ describe("RefundReceiptModal", () => {
       expect(overlay?.textContent).toContain("REFUND");
       expect(overlay?.querySelector("#receipt-print")?.textContent).toContain("Croissant");
       expect(overlay?.querySelector("#receipt-print")?.textContent).toContain("Damaged item");
+      expect(overlay?.querySelector("#receipt-print")?.textContent).toContain("For: Jane Doe");
+      expect(overlay?.querySelector("#receipt-print")?.textContent).toContain("Olga Coffee");
 
       const styleTag = portalRoot?.querySelector("style");
       expect(styleTag?.textContent).toContain("body > *:not([data-receipt-print-portal])");
     } finally {
-      vi.unstubAllGlobals();
       appWrapper.remove();
     }
   });
