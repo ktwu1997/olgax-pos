@@ -139,7 +139,7 @@ export function ProductForm({ product }: ProductFormProps) {
 
   return (
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    <form onSubmit={handleSubmit(onSubmit as any)} className="space-y-4">
+    <form onSubmit={handleSubmit(onSubmit as any)} className="space-y-4 pb-16 lg:pb-0">
       {field("Name *", "name", { placeholder: "e.g. Espresso Coffee" })}
 
       <div className="grid grid-cols-2 gap-4">
