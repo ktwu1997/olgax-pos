@@ -9,11 +9,14 @@ import {
   AMOUNT_TOO_LARGE_MESSAGE,
   computeSaleTotals,
   isAmountTooLargeError,
+  isTipTooLarge,
   resolveEffectiveTaxRate,
   roundCurrency,
   SaleHttpError,
   saleSchema,
   summarizeSplitPayment,
+  TIP_TOO_LARGE_CODE,
+  TIP_TOO_LARGE_MESSAGE,
   validateAmountLimits,
   validatePaymentCoverage,
   type PricedSaleItem,
@@ -186,6 +189,10 @@ export async function POST(req: NextRequest) {
         ? summarizeSplitPayment(paymentLines, total).paidTotal
         : (amountTendered ?? 0);
       validateAmountLimits([...pricedItems.map((i) => i.total), subtotal, total, paidTotal]);
+
+      if (isTipTooLarge(tipAmount ?? 0, subtotal)) {
+        throw new SaleHttpError(TIP_TOO_LARGE_MESSAGE, 400, { code: TIP_TOO_LARGE_CODE });
+      }
 
       const appliedLoyaltyDiscount = Math.max(0, roundCurrency(totalDiscount - discountValue));
       const appliedLoyaltyPoints =

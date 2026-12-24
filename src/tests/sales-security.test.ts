@@ -567,6 +567,35 @@ describe("POST /api/sales server-side enforcement", () => {
     expect(mockTx.sale.create).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { tipAmount: 2_525_252, status: 400 },
+    { tipAmount: 3.01, status: 400 },
+    { tipAmount: 3, status: 201 },
+  ])("responds $status to a $tipAmount tip on a 3.00 item (#54)", async ({ tipAmount, status }) => {
+    mockGetSession.mockResolvedValue({ user: { id: "cashier-1", role: "CASHIER" } });
+    mockTx.product.findMany.mockResolvedValue([{ id: "prod-1", name: "Tea", price: "3.00" }]);
+
+    const res = await createSale(
+      new NextRequest("http://localhost/api/sales", {
+        method: "POST",
+        body: JSON.stringify({
+          items: [{ productId: "prod-1", quantity: 1 }],
+          paymentMethod: "CARD",
+          tipAmount,
+        }),
+      })
+    );
+
+    expect(res.status).toBe(status);
+    if (status === 400) {
+      expect(await res.json()).toEqual({
+        error: "Tip cannot be more than 100% of the subtotal",
+        code: "TIP_TOO_LARGE",
+      });
+      expect(mockTx.sale.create).not.toHaveBeenCalled();
+    }
+  });
+
   it("rejects inactive or unknown products with 400", async () => {
     mockGetSession.mockResolvedValue({
       user: { id: "admin-1", role: "ADMIN" },

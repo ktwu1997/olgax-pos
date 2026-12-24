@@ -4,9 +4,19 @@ import { useState, useEffect } from "react";
 import { useTranslations } from "next-intl";
 import { useCartStore, PaymentMethod } from "@/store/cart";
 import { useFormatCurrency } from "@/contexts/settings-context";
-import { computeSaleTotals, roundCurrency, summarizeSplitPayment } from "@/lib/sale-pricing";
+import {
+  AMOUNT_TOO_LARGE_CODE,
+  computeSaleTotals,
+  isTipTooLarge,
+  MAX_MONEY_AMOUNT,
+  MAX_MONEY_AMOUNT_LABEL,
+  MAX_TIP_PERCENT,
+  maxTipAmount,
+  roundCurrency,
+  summarizeSplitPayment,
+  TIP_TOO_LARGE_CODE,
+} from "@/lib/sale-pricing";
 import { useRouter } from "next/navigation";
-import { AMOUNT_TOO_LARGE_CODE, MAX_MONEY_AMOUNT, MAX_MONEY_AMOUNT_LABEL } from "@/lib/sale-pricing";
 import { PauseCircle, ClipboardList, SplitSquareHorizontal, X, Percent, RotateCcw, Star } from "lucide-react";
 
 export interface CompletedSalePayload {
@@ -130,6 +140,12 @@ export function PaymentPanel({ taxRate, onClear, onSaleComplete, onHoldOrders, c
   const split = summarizeSplitPayment(paymentLines, tot);
   const splitBlocked = splitMode && (split.remaining > 0 || split.nonCashOverpayment > 0);
 
+  const tipTooLarge = !isEmpty && isTipTooLarge(tipAmount, subtotal);
+  const tipTooLargeMessage = t("tip_too_large", {
+    percent: MAX_TIP_PERCENT,
+    max: formatCurrency(maxTipAmount(subtotal)),
+  });
+
   // Tip as percent of subtotal pre-tip
   const sub = subtotal - discountValue;
 
@@ -166,7 +182,7 @@ export function PaymentPanel({ taxRate, onClear, onSaleComplete, onHoldOrders, c
   }
 
   async function handleCompleteSale() {
-    if (isEmpty || splitBlocked) return;
+    if (isEmpty || splitBlocked || tipTooLarge) return;
     setError(null);
     setLoading(true);
 
@@ -238,6 +254,9 @@ export function PaymentPanel({ taxRate, onClear, onSaleComplete, onHoldOrders, c
         }
         if (resp?.code === AMOUNT_TOO_LARGE_CODE) {
           throw new Error(t("amount_too_large", { max: MAX_MONEY_AMOUNT_LABEL }));
+        }
+        if (resp?.code === TIP_TOO_LARGE_CODE) {
+          throw new Error(tipTooLargeMessage);
         }
         throw new Error(typeof resp?.error === "string" ? resp.error : t("sale_failed"));
       }
@@ -334,9 +353,16 @@ export function PaymentPanel({ taxRate, onClear, onSaleComplete, onHoldOrders, c
               value={customTip}
               onChange={(e) => handleCustomTip(e.target.value)}
               placeholder="Custom"
+              aria-invalid={tipTooLarge}
+              aria-describedby={tipTooLarge ? "tip-error" : undefined}
               className="w-20 rounded-md border px-2 py-1.5 text-xs text-center bg-background focus:outline-none focus:ring-2 focus:ring-ring"
             />
           </div>
+          {tipTooLarge && (
+            <p id="tip-error" role="alert" className="text-xs text-destructive">
+              {tipTooLargeMessage}
+            </p>
+          )}
         </div>
       )}
 
@@ -674,7 +700,7 @@ export function PaymentPanel({ taxRate, onClear, onSaleComplete, onHoldOrders, c
       <button
         data-charge-btn
         onClick={handleCompleteSale}
-        disabled={isEmpty || loading || splitBlocked}
+        disabled={isEmpty || loading || splitBlocked || tipTooLarge}
         className="w-full rounded-md bg-primary py-3 text-sm font-semibold text-primary-foreground hover:bg-primary/90 transition-colors disabled:pointer-events-none disabled:opacity-50"
       >
         {loading ? "Processingâ€¦" : `${t("checkout")} ${formatCurrency(tot)}`}

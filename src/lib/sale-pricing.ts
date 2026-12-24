@@ -31,6 +31,18 @@ export const MAX_MONEY_AMOUNT_LABEL = "99,999,999.99";
 
 export const AMOUNT_TOO_LARGE_MESSAGE = `Amount exceeds the maximum allowed value of ${MAX_MONEY_AMOUNT_LABEL}`;
 
+/**
+ * Largest tip accepted, as a percentage of the cart subtotal before discounts
+ * and tax. Change this one value to change the limit in the payment panel, in
+ * the sale API and in the messages.
+ */
+export const MAX_TIP_PERCENT = 100;
+
+/** Error code returned by the sale API when the tip exceeds MAX_TIP_PERCENT. */
+export const TIP_TOO_LARGE_CODE = "TIP_TOO_LARGE";
+
+export const TIP_TOO_LARGE_MESSAGE = `Tip cannot be more than ${MAX_TIP_PERCENT}% of the subtotal`;
+
 const moneyAmount = () => z.number().min(0).max(MAX_MONEY_AMOUNT, AMOUNT_TOO_LARGE_MESSAGE);
 
 export interface UpdatedCartItemPrice {
@@ -97,6 +109,16 @@ export function validateAmountLimits(amounts: number[]): void {
 /** Round currency amounts to 2 decimal places. */
 export function roundCurrency(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+/** Largest tip accepted for a cart subtotal. */
+export function maxTipAmount(subtotal: number): number {
+  return roundCurrency((subtotal * MAX_TIP_PERCENT) / 100);
+}
+
+/** True when the tip is more than MAX_TIP_PERCENT of the cart subtotal. */
+export function isTipTooLarge(tipAmount: number, subtotal: number): boolean {
+  return roundCurrency(tipAmount) > maxTipAmount(subtotal);
 }
 
 /**

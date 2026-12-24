@@ -3,10 +3,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { PaymentPanel } from "@/components/pos/payment-panel";
 import { useCartStore } from "@/store/cart";
 
-// Render the {max} value so tests can check how the limit is shown.
+// Render the message values so tests can check how a limit is shown.
 vi.mock("next-intl", () => ({
-  useTranslations: () => (key: string, values?: { max?: string }) =>
-    values?.max === undefined ? key : `${key} ${values.max}`,
+  useTranslations: () => (key: string, values?: { max?: string; percent?: number }) =>
+    [key, values?.percent, values?.max].filter((part) => part !== undefined).join(" "),
 }));
 
 vi.mock("next/navigation", () => ({
@@ -76,11 +76,11 @@ describe("PaymentPanel checkout errors (#54)", () => {
     expect(await screen.findByText(/^amount_too_large/)).toBeInTheDocument();
   });
 
-  it("does not submit a sale whose tip is larger than the maximum storable amount", async () => {
-    renderPanel();
-    fireEvent.change(screen.getByPlaceholderText("Custom"), {
-      target: { value: "25252525252525" },
+  it("does not submit a sale whose amounts are larger than the maximum storable amount", async () => {
+    act(() => {
+      useCartStore.setState({ discountAmount: 100_000_000, discountType: "fixed" });
     });
+    renderPanel();
 
     fireEvent.click(checkoutButton());
 
@@ -90,14 +90,56 @@ describe("PaymentPanel checkout errors (#54)", () => {
 
   it("does not round the limit up when the currency has no decimal places", async () => {
     currency.decimals = 0;
-    renderPanel();
-    fireEvent.change(screen.getByPlaceholderText("Custom"), {
-      target: { value: "25252525252525" },
+    act(() => {
+      useCartStore.setState({ discountAmount: 100_000_000, discountType: "fixed" });
     });
+    renderPanel();
 
     fireEvent.click(checkoutButton());
 
     expect(await screen.findByText("amount_too_large 99,999,999.99")).toBeInTheDocument();
+  });
+
+  it("blocks checkout for a 2525252 tip on a 3.00 item until the tip is corrected", async () => {
+    act(() => {
+      useCartStore.setState({
+        items: [{ productId: "p1", name: "Tea", price: 3, quantity: 1, notes: "", stock: 10 }],
+      });
+    });
+    fetchMock.mockResolvedValue(Response.json({ sale: { id: "s1" } }, { status: 201 }));
+    renderPanel();
+    const tipInput = screen.getByPlaceholderText("Custom");
+
+    fireEvent.change(tipInput, { target: { value: "2525252" } });
+
+    expect(screen.getByRole("alert")).toHaveTextContent("tip_too_large 100 3.00");
+    expect(tipInput).toBeInvalid();
+    expect(checkoutButton()).toBeDisabled();
+    fireEvent.click(checkoutButton());
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // The limit itself is allowed
+    fireEvent.change(tipInput, { target: { value: "3" } });
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(checkoutButton()).toBeEnabled();
+    fireEvent.click(checkoutButton());
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+  });
+
+  it("blocks checkout when removing items leaves the custom tip over the limit", () => {
+    renderPanel();
+    fireEvent.change(screen.getByPlaceholderText("Custom"), { target: { value: "50" } });
+    expect(checkoutButton()).toBeEnabled();
+
+    act(() => {
+      useCartStore.setState({
+        items: [{ productId: "p2", name: "Tea", price: 3, quantity: 1, notes: "", stock: 10 }],
+      });
+    });
+
+    expect(screen.getByRole("alert")).toHaveTextContent("tip_too_large 100 3.00");
+    expect(checkoutButton()).toBeDisabled();
   });
 
   it("ignores a cash amount tendered left in the cart when paying by card", async () => {
